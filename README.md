@@ -234,7 +234,8 @@ OpenAI clients use the base URL `http://<host>:<http-port>/v1` (same server and 
 | `temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, `stop`, `presence_penalty`, `frequency_penalty`, `seed`, `user`, `response_format`, `logit_bias`, `metadata`, any unknown field | Ignored without error (not echoed) |
 | `tools`, `functions`, `tool_calls`, `function_call`, roles `tool` / `function` | Rejected: 400 `unsupported_parameter` |
 | `n` > 1 | Rejected: 400 `unsupported_parameter` |
-| Content parts other than text (images, audio) | Rejected: 400 `unsupported_content_type` |
+| `image_url` parts (user messages only) | Accepted as base64 data URLs (`data:image/png;base64,...`); PNG, JPEG, GIF or WebP, detected from the bytes (the declared type is ignored); at most 20 per request, within the 8 MiB body limit; `detail` is ignored. Remote `http(s)` URLs are not fetched: 400 `unsupported_image_url`. Bad data: 400 `invalid_image` / `unsupported_image_type`; too many: 400 `too_many_images`; on a system/developer/assistant message: 400 `invalid_messages` |
+| Other content parts (audio, files) | Rejected: 400 `unsupported_content_type` |
 
 Body limit 8 MiB (`413 request_too_large`). Trailing data after the JSON body is rejected (`invalid_json`); whitespace is fine.
 
@@ -246,7 +247,7 @@ All errors use the OpenAI body `{"error":{"message","type","param":null,"code"}}
 
 | Status | `code` | Cause |
 |---|---|---|
-| 400 | `invalid_json`, `invalid_request_body`, `invalid_messages`, `invalid_request`, `unsupported_parameter`, `unsupported_content_type` | Bad request (see above) |
+| 400 | `invalid_json`, `invalid_request_body`, `invalid_messages`, `invalid_request`, `unsupported_parameter`, `unsupported_content_type`, `unsupported_image_url`, `invalid_image`, `unsupported_image_type`, `too_many_images` | Bad request (see above) |
 | 401 | `missing_api_key`, `invalid_api_key` | Auth enabled and key missing/wrong |
 | 404 | `model_not_found` | Model unknown to the CLI |
 | 413 | `request_too_large` | Body over 8 MiB |
@@ -443,7 +444,7 @@ The gateway builds each child's environment from its own (`os.Environ`, minus `A
 ## Limits and non-goals
 
 - Stateless by design: no conversation storage, sessions or memory; the client sends the full history.
-- No tool/function calling, no images or audio, no `n` > 1, no logprobs; sampling parameters are ignored.
+- No tool/function calling, no audio, no remote image URLs (images only as base64 data URLs), no `n` > 1, no logprobs; sampling parameters are ignored.
 - Streaming has no heartbeat; usage numbers sum every turn of the run.
 - Not a multi-user service: one subscription, personal use, concurrency-limited.
 
@@ -474,7 +475,7 @@ make container-run     # run the image on 127.0.0.1:46564 using ./.env
 
 Tests use only the standard library (`testing`, `httptest`, table-driven) and a re-exec **fake `claude` executable**: they need no real CLI, network or secrets, so CI runs on a plain GitHub runner (only `git` is used, by the skills syncer tests). Opt-in real-world tests: `CLAUDEAI_INTEGRATION=1` (real CLI) and `CLAUDEAI_SKILLS_E2E=1` with `CLAUDEAI_SKILLS_E2E_REPO/_KEY/_KNOWN_HOSTS` (real skills repo).
 
-**CI** (`.github/workflows/ci.yml`): vet, gofmt, govulncheck, `go mod tidy -diff`, Swagger drift check, build, `go test -race` with coverage (the generated `docs` package is excluded), then a container build with a smoke test of `claude`, `git` and `ssh` in the image. On pushes to `main` the `coverage-badge` job publishes `coverage.json` to the orphan `badges` branch for the badge. **Release** (`release.yml`) triggers on tags `vX.Y.Z` (`git tag v0.1.0 && git push origin v0.1.0`): runs the checks, pushes the image to `ghcr.io/<owner>/<repo>` with tags `vX.Y.Z`, `X.Y`, `X`, `latest` and creates a GitHub release. `vulncheck.yml` runs govulncheck weekly. The Go version comes from the `go` directive in `go.mod`; the Containerfile builder image (`golang:1.27.4-bookworm`) must be bumped together with it.
+**CI** (`.github/workflows/ci.yml`): vet, gofmt, govulncheck, `go mod tidy -diff`, Swagger drift check, build, `go test -race` with coverage (the generated `docs` package is excluded), then a container build with a smoke test of `claude`, `git` and `ssh` in the image. On pushes to `main` the `coverage-badge` job publishes `coverage.json` to the orphan `badges` branch for the badge. **Release** (`release.yml`) triggers on tags `vX.Y.Z` (`git tag v0.1.0 && git push origin v0.1.0`): runs the checks, pushes the image to `ghcr.io/<owner>/<repo>` with tags `vX.Y.Z`, `X.Y`, `X`, `latest` and creates a GitHub release. `vulncheck.yml` runs govulncheck weekly. The Go version comes from the `go` directive in `go.mod`; the Containerfile builder image (`golang:1.27.5-bookworm`) must be bumped together with it.
 
 **Adding a metric.** Create the instrument in `o11/metrics_claude.go` (or the relevant factory) with a bounded label set, feed it from the adapters in `app/metrics.go`, add it to the exposition test `o11/metrics_claude_test.go`, add a panel (and, if relevant, an alert) in `grafana/`, document it in the table above and keep `go test ./grafana/` green.
 

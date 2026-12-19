@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -98,8 +99,31 @@ type chatMessage struct {
 }
 
 type contentPart struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type     string        `json:"type"`
+	Text     string        `json:"text"`
+	ImageURL *imageURLPart `json:"image_url"`
+}
+
+// imageURLPart is the OpenAI image_url object. Only base64 data URLs are
+// accepted (no remote fetching: it would make the gateway an SSRF vector);
+// detail is ignored.
+type imageURLPart struct {
+	URL    string `json:"url"`
+	Detail string `json:"detail"`
+}
+
+// maxImagesPerRequest caps the images of one request. The Claude API asks for
+// smaller images above 20 per request; the 8 MiB body limit already keeps each
+// image below the API's per-image size limit.
+const maxImagesPerRequest = 20
+
+// supportedImageTypes are the media types the Claude API accepts. The type is
+// sniffed from the decoded bytes, not taken from the data URL.
+var supportedImageTypes = map[string]bool{
+	"image/png":  true,
+	"image/jpeg": true,
+	"image/gif":  true,
+	"image/webp": true,
 }
 
 // Documentation-only types (swagger).
@@ -173,9 +197,9 @@ const toolsUnsupported = "Tool and function calling is not supported by this ser
 //
 //	@Summary      Create a chat completion
 //	@Description  OpenAI-compatible chat completion backed by the Claude Code CLI. With stream true the response is a text/event-stream of chat.completion.chunk events ending with data: [DONE].
-//	@Description  Used fields: model (empty uses the server default), messages (string or text-part content; roles system, developer, user, assistant), stream (SSE when true), stream_options.include_usage (final usage chunk).
+//	@Description  Used fields: model (empty uses the server default), messages (string or content parts: text, and image_url with a base64 data URL in user messages, PNG/JPEG/GIF/WebP, at most 20 images; roles system, developer, user, assistant), stream (SSE when true), stream_options.include_usage (final usage chunk).
 //	@Description  Ignored without error: temperature, top_p, max_tokens, max_completion_tokens, stop, presence_penalty, frequency_penalty, seed, user, response_format, logit_bias, metadata.
-//	@Description  Rejected with 400: tools/functions/tool_calls/function_call and tool or function roles (unsupported_parameter), n > 1 (unsupported_parameter), non-text content parts (unsupported_content_type).
+//	@Description  Rejected with 400: tools/functions/tool_calls/function_call and tool or function roles (unsupported_parameter), n > 1 (unsupported_parameter), content parts other than text and image_url (unsupported_content_type), remote image URLs (unsupported_image_url), invalid or unsupported images (invalid_image, unsupported_image_type), more than 20 images (too_many_images).
 //	@Tags         OpenAI
 //	@Accept       json
 //	@Produce      json,text/event-stream
@@ -341,6 +365,7 @@ func (h *ChatHandler) parseRequest(w http.ResponseWriter, r *http.Request) (clau
 		out.Model = h.defaultModel
 	}
 	var system []string
+	images := 0
 	for _, m := range req.Messages {
 		if present(m.ToolCalls) || present(m.FunctionCall) {
 			return claude.Request{}, chatOptions{}, badRequest("unsupported_parameter", toolsUnsupported)
@@ -352,9 +377,15 @@ func (h *ChatHandler) parseRequest(w http.ResponseWriter, r *http.Request) (clau
 		default:
 			return claude.Request{}, chatOptions{}, badRequest("invalid_messages", "Unsupported message role; use system, developer, user or assistant.")
 		}
-		text, apiErr := contentText(m.Content)
+		text, imgs, apiErr := messageContent(m.Content)
 		if apiErr != nil {
 			return claude.Request{}, chatOptions{}, apiErr
+		}
+		if len(imgs) > 0 && m.Role != claude.RoleUser {
+			return claude.Request{}, chatOptions{}, badRequest("invalid_messages", "Images are only supported in user messages.")
+		}
+		if images += len(imgs); images > maxImagesPerRequest {
+			return claude.Request{}, chatOptions{}, badRequest("too_many_images", fmt.Sprintf("At most %d images are supported per request.", maxImagesPerRequest))
 		}
 		if m.Role == "system" || m.Role == "developer" {
 			if strings.TrimSpace(text) != "" {
@@ -362,7 +393,7 @@ func (h *ChatHandler) parseRequest(w http.ResponseWriter, r *http.Request) (clau
 			}
 			continue
 		}
-		out.Messages = append(out.Messages, claude.Message{Role: m.Role, Content: text})
+		out.Messages = append(out.Messages, claude.Message{Role: m.Role, Content: text, Images: imgs})
 	}
 	out.System = strings.Join(system, "\n\n")
 	return out, opts, nil
@@ -374,35 +405,71 @@ func present(raw json.RawMessage) bool {
 	return len(t) > 0 && !bytes.Equal(t, []byte("null")) && !bytes.Equal(t, []byte("[]"))
 }
 
-// contentText flattens message content: a string, or an array of text parts
-// joined with newlines. Any other part type is rejected.
-func contentText(raw json.RawMessage) (string, *apiError) {
+// messageContent flattens message content: a string, or an array of parts.
+// Text parts are joined with newlines; image_url parts become decoded images.
+// Any other part type is rejected.
+func messageContent(raw json.RawMessage) (string, []claude.Image, *apiError) {
 	t := bytes.TrimSpace(raw)
 	if len(t) == 0 || bytes.Equal(t, []byte("null")) {
-		return "", nil
+		return "", nil, nil
 	}
 	switch t[0] {
 	case '"':
 		var s string
 		if err := json.Unmarshal(t, &s); err != nil {
-			return "", badRequest("invalid_messages", "Message content is not valid.")
+			return "", nil, badRequest("invalid_messages", "Message content is not valid.")
 		}
-		return s, nil
+		return s, nil, nil
 	case '[':
 		var parts []contentPart
 		if err := json.Unmarshal(t, &parts); err != nil {
-			return "", badRequest("invalid_messages", "Message content parts are not valid.")
+			return "", nil, badRequest("invalid_messages", "Message content parts are not valid.")
 		}
 		texts := make([]string, 0, len(parts))
+		var images []claude.Image
 		for _, p := range parts {
-			if p.Type != "text" {
-				return "", badRequest("unsupported_content_type", "Only text content parts are supported.")
+			switch p.Type {
+			case "text":
+				texts = append(texts, p.Text)
+			case "image_url":
+				img, apiErr := decodeImagePart(p.ImageURL)
+				if apiErr != nil {
+					return "", nil, apiErr
+				}
+				images = append(images, img)
+			default:
+				return "", nil, badRequest("unsupported_content_type", "Only text and image_url content parts are supported.")
 			}
-			texts = append(texts, p.Text)
 		}
-		return strings.Join(texts, "\n"), nil
+		return strings.Join(texts, "\n"), images, nil
 	}
-	return "", badRequest("invalid_messages", "Message content must be a string or an array of text parts.")
+	return "", nil, badRequest("invalid_messages", "Message content must be a string or an array of content parts.")
+}
+
+// decodeImagePart validates an image_url part: a base64 data URL whose bytes
+// are PNG, JPEG, GIF or WebP. The media type in the URL is not trusted; the
+// sniffed type is sent to the model.
+func decodeImagePart(p *imageURLPart) (claude.Image, *apiError) {
+	if p == nil || p.URL == "" {
+		return claude.Image{}, badRequest("invalid_image", "An image_url part needs image_url.url.")
+	}
+	rest, ok := strings.CutPrefix(p.URL, "data:")
+	if !ok {
+		return claude.Image{}, badRequest("unsupported_image_url", "Only base64 data URLs (data:image/...;base64,...) are supported for images; remote URLs are not fetched.")
+	}
+	meta, payload, ok := strings.Cut(rest, ",")
+	if !ok || !strings.HasSuffix(strings.ToLower(meta), ";base64") {
+		return claude.Image{}, badRequest("invalid_image", "The image data URL must be base64-encoded.")
+	}
+	data, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil || len(data) == 0 {
+		return claude.Image{}, badRequest("invalid_image", "The image data is not valid base64.")
+	}
+	mediaType := http.DetectContentType(data)
+	if !supportedImageTypes[mediaType] {
+		return claude.Image{}, badRequest("unsupported_image_type", "Supported image types are PNG, JPEG, GIF and WebP.")
+	}
+	return claude.Image{MediaType: mediaType, Data: data}, nil
 }
 
 var fallbackIDCounter atomic.Uint64

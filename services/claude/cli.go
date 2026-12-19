@@ -224,7 +224,11 @@ func (b *CLIBackend) Stream(ctx context.Context, req Request, emit func(Event) e
 		model = b.cfg.Model
 	}
 
-	ctx, span := b.tracer.Start(ctx, "claude.run", trace.WithAttributes(attribute.String("claude.model", model)))
+	images := countImages(req.Messages)
+	ctx, span := b.tracer.Start(ctx, "claude.run", trace.WithAttributes(
+		attribute.String("claude.model", model),
+		attribute.Int("claude.images", images),
+	))
 	start := time.Now()
 	exitCode := -1
 	var (
@@ -291,16 +295,23 @@ func (b *CLIBackend) Stream(ctx context.Context, req Request, emit func(Event) e
 		b.notify(ctx, info)
 	}()
 
-	prompt, err := renderPrompt(req.Messages)
-	if err != nil {
-		return Result{}, err
-	}
-	system := req.System
+	// A system prompt too large for argv moves to the front of the prompt.
+	system, preamble := req.System, ""
 	if strings.TrimSpace(system) == "" {
 		system = defaultSystemPrompt
 	} else if len(system) > maxSystemArgBytes {
-		prompt = system + "\n\n" + prompt
-		system = defaultSystemPrompt
+		system, preamble = defaultSystemPrompt, system
+	}
+	// Text-only requests keep the plain-text stdin; images need the
+	// stream-json input format (one JSON user message with content blocks).
+	var prompt string
+	if images > 0 {
+		prompt, err = renderStreamInput(req.Messages, preamble)
+	} else if prompt, err = renderPrompt(req.Messages); err == nil && preamble != "" {
+		prompt = preamble + "\n\n" + prompt
+	}
+	if err != nil {
+		return Result{}, err
 	}
 
 	queueStart := time.Now()
@@ -335,6 +346,9 @@ func (b *CLIBackend) Stream(ctx context.Context, req Request, emit func(Event) e
 	}
 
 	args := append(append([]string{}, b.binArgs...), buildArgs(model, system, withSkills, web)...)
+	if images > 0 {
+		args = append(args, "--input-format", "stream-json")
+	}
 	cmd := exec.CommandContext(runCtx, b.cfg.Bin, args...)
 	cmd.Dir = dir
 	cmd.Env = filterEnv(b.environ(), b.cfg.OAuthToken)

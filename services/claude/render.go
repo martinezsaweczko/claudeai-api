@@ -1,6 +1,8 @@
 package claude
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -32,18 +34,10 @@ const transcriptHeader = "Below is the conversation so far. Reply only with the 
 // transcript ending with the final user turn. Role labels are plain text, so a
 // message that imitates them can only confuse the model, never the process.
 func renderPrompt(messages []Message) (string, error) {
-	if len(messages) == 0 {
-		return "", fmt.Errorf("%w: no messages", ErrInvalidRequest)
-	}
-	for _, m := range messages {
-		if m.Role != RoleUser && m.Role != RoleAssistant {
-			return "", fmt.Errorf("%w: unsupported role %q", ErrInvalidRequest, m.Role)
-		}
+	if err := validateMessages(messages); err != nil {
+		return "", err
 	}
 	last := messages[len(messages)-1]
-	if last.Role != RoleUser || strings.TrimSpace(last.Content) == "" {
-		return "", fmt.Errorf("%w: the last message must be a non-empty user message", ErrInvalidRequest)
-	}
 	if len(messages) == 1 {
 		return last.Content, nil
 	}
@@ -57,6 +51,124 @@ func renderPrompt(messages []Message) (string, error) {
 		b.WriteString(m.Content)
 	}
 	return b.String(), nil
+}
+
+// validateMessages checks the roles and that the history ends with a user
+// message that has text or at least one image. Images on assistant messages
+// are rejected.
+func validateMessages(messages []Message) error {
+	if len(messages) == 0 {
+		return fmt.Errorf("%w: no messages", ErrInvalidRequest)
+	}
+	for _, m := range messages {
+		if m.Role != RoleUser && m.Role != RoleAssistant {
+			return fmt.Errorf("%w: unsupported role %q", ErrInvalidRequest, m.Role)
+		}
+		if m.Role != RoleUser && len(m.Images) > 0 {
+			return fmt.Errorf("%w: images are only allowed on user messages", ErrInvalidRequest)
+		}
+	}
+	last := messages[len(messages)-1]
+	if last.Role != RoleUser || (strings.TrimSpace(last.Content) == "" && len(last.Images) == 0) {
+		return fmt.Errorf("%w: the last message must be a non-empty user message", ErrInvalidRequest)
+	}
+	return nil
+}
+
+// countImages returns the number of images in the history.
+func countImages(messages []Message) int {
+	n := 0
+	for _, m := range messages {
+		n += len(m.Images)
+	}
+	return n
+}
+
+// inputBlock is a content block of a stream-json user message (Anthropic
+// Messages API shape).
+type inputBlock struct {
+	Type   string       `json:"type"`
+	Text   string       `json:"text,omitempty"`
+	Source *imageSource `json:"source,omitempty"`
+}
+
+type imageSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type"`
+	Data      string `json:"data"`
+}
+
+type inputMessage struct {
+	Type    string `json:"type"`
+	Message struct {
+		Role    string       `json:"role"`
+		Content []inputBlock `json:"content"`
+	} `json:"message"`
+}
+
+// renderStreamInput builds the stdin of a run with images: one stream-json
+// user message (one JSON line) for --input-format stream-json. The text is
+// the same as renderPrompt produces (preamble first, if any), split so that
+// each message's images follow that message's text. Verified against the real
+// CLI, including --include-partial-messages (see the package doc).
+func renderStreamInput(messages []Message, preamble string) (string, error) {
+	if err := validateMessages(messages); err != nil {
+		return "", err
+	}
+	var blocks []inputBlock
+	var text strings.Builder
+	text.WriteString(preamble)
+	sep := func() {
+		if text.Len() > 0 {
+			text.WriteString("\n\n")
+		}
+	}
+	flush := func() {
+		if strings.TrimSpace(text.String()) != "" {
+			blocks = append(blocks, inputBlock{Type: "text", Text: text.String()})
+		}
+		text.Reset()
+	}
+	single := len(messages) == 1
+	if !single {
+		sep()
+		text.WriteString(transcriptHeader)
+	}
+	for _, m := range messages {
+		if single {
+			if m.Content != "" {
+				sep()
+				text.WriteString(m.Content)
+			}
+		} else {
+			text.WriteString("\n\n[")
+			text.WriteString(m.Role)
+			text.WriteString("]\n")
+			text.WriteString(m.Content)
+		}
+		if len(m.Images) == 0 {
+			continue
+		}
+		flush()
+		for _, img := range m.Images {
+			blocks = append(blocks, inputBlock{Type: "image", Source: &imageSource{
+				Type:      "base64",
+				MediaType: img.MediaType,
+				Data:      base64.StdEncoding.EncodeToString(img.Data),
+			}})
+		}
+	}
+	flush()
+
+	var msg inputMessage
+	msg.Type = "user"
+	msg.Message.Role = RoleUser
+	msg.Message.Content = blocks
+	line, err := json.Marshal(msg)
+	if err != nil {
+		return "", fmt.Errorf("%w: encoding input: %v", ErrInvalidRequest, err)
+	}
+	return string(line) + "\n", nil
 }
 
 // buildArgs returns the CLI arguments (the prompt is sent on stdin). Every flag

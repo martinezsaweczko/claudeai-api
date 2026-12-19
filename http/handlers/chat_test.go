@@ -232,7 +232,7 @@ func TestChatCompletionRejectsBadRequests(t *testing.T) {
 		{"missing messages", `{}`, 400, "invalid_request_error", "invalid_messages"},
 		{"empty messages", `{"messages":[]}`, 400, "invalid_request_error", "invalid_messages"},
 		{"unknown role", `{"messages":[{"role":"wizard","content":"x"}]}`, 400, "invalid_request_error", "invalid_messages"},
-		{"image part", `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}]}`, 400, "invalid_request_error", "unsupported_content_type"},
+		{"remote image url", `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/x.png"}}]}]}`, 400, "invalid_request_error", "unsupported_image_url"},
 		{"audio part", `{"messages":[{"role":"user","content":[{"type":"input_audio"}]}]}`, 400, "invalid_request_error", "unsupported_content_type"},
 		{"object content", `{"messages":[{"role":"user","content":{"a":1}}]}`, 400, "invalid_request_error", "invalid_messages"},
 		{"tool role", `{"messages":[{"role":"tool","content":"x"}]}`, 400, "invalid_request_error", "unsupported_parameter"},
