@@ -234,7 +234,8 @@ OpenAI clients use the base URL `http://<host>:<http-port>/v1` (same server and 
 | `temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, `stop`, `presence_penalty`, `frequency_penalty`, `seed`, `user`, `response_format`, `logit_bias`, `metadata`, any unknown field | Ignored without error (not echoed) |
 | `tools`, `functions`, `tool_calls`, `function_call`, roles `tool` / `function` | Rejected: 400 `unsupported_parameter` |
 | `n` > 1 | Rejected: 400 `unsupported_parameter` |
-| Content parts other than text (images, audio) | Rejected: 400 `unsupported_content_type` |
+| `image_url` parts (user messages only) | Accepted as base64 data URLs (`data:image/png;base64,...`); PNG, JPEG, GIF or WebP, detected from the bytes (the declared type is ignored); at most 20 per request, within the 8 MiB body limit; `detail` is ignored. Remote `http(s)` URLs are not fetched: 400 `unsupported_image_url`. Bad data: 400 `invalid_image` / `unsupported_image_type`; too many: 400 `too_many_images`; on a system/developer/assistant message: 400 `invalid_messages` |
+| Other content parts (audio, files) | Rejected: 400 `unsupported_content_type` |
 
 Body limit 8 MiB (`413 request_too_large`). Trailing data after the JSON body is rejected (`invalid_json`); whitespace is fine.
 
@@ -246,7 +247,7 @@ All errors use the OpenAI body `{"error":{"message","type","param":null,"code"}}
 
 | Status | `code` | Cause |
 |---|---|---|
-| 400 | `invalid_json`, `invalid_request_body`, `invalid_messages`, `invalid_request`, `unsupported_parameter`, `unsupported_content_type` | Bad request (see above) |
+| 400 | `invalid_json`, `invalid_request_body`, `invalid_messages`, `invalid_request`, `unsupported_parameter`, `unsupported_content_type`, `unsupported_image_url`, `invalid_image`, `unsupported_image_type`, `too_many_images` | Bad request (see above) |
 | 401 | `missing_api_key`, `invalid_api_key` | Auth enabled and key missing/wrong |
 | 404 | `model_not_found` | Model unknown to the CLI |
 | 413 | `request_too_large` | Body over 8 MiB |
@@ -443,7 +444,7 @@ The gateway builds each child's environment from its own (`os.Environ`, minus `A
 ## Limits and non-goals
 
 - Stateless by design: no conversation storage, sessions or memory; the client sends the full history.
-- No tool/function calling, no images or audio, no `n` > 1, no logprobs; sampling parameters are ignored.
+- No tool/function calling, no audio, no remote image URLs (images only as base64 data URLs), no `n` > 1, no logprobs; sampling parameters are ignored.
 - Streaming has no heartbeat; usage numbers sum every turn of the run.
 - Not a multi-user service: one subscription, personal use, concurrency-limited.
 

@@ -34,8 +34,16 @@
 //	    when configured, which is the container path. ANTHROPIC_API_KEY and
 //	    ANTHROPIC_AUTH_TOKEN are removed from the child environment because they
 //	    override the subscription login.
-//	  - --input-format stream-json (replayed assistant turns) was not tested, so
-//	    history is flattened into a transcript (see renderPrompt).
+//	  - History is flattened into a transcript (see renderPrompt); replaying
+//	    assistant turns through --input-format stream-json was not tested.
+//	  - Images (verified with CLI 2.1.353 and the full argument list, including
+//	    --include-partial-messages): a request with images adds
+//	    --input-format stream-json and writes ONE user message line on stdin,
+//	    {"type":"user","message":{"role":"user","content":[blocks]}}, with
+//	    Anthropic text and base64 image blocks (see renderStreamInput). The
+//	    output stream is unchanged (stream_event deltas, then result); stdin
+//	    EOF ends the run. Text-only requests keep the plain-text stdin and
+//	    the exact pre-image argument list.
 //
 // Event stream (one JSON object per line on stdout; stderr was empty in all
 // calls):

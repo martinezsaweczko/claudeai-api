@@ -11,10 +11,20 @@ const (
 	RoleAssistant = "assistant"
 )
 
-// Message is one turn of the conversation.
+// Message is one turn of the conversation. Images are only valid on user
+// messages; in the prompt they follow the message text.
 type Message struct {
 	Role    string
 	Content string
+	Images  []Image
+}
+
+// Image is a decoded image attached to a user message. MediaType is one of
+// image/png, image/jpeg, image/gif or image/webp; the HTTP layer validates it
+// against the bytes.
+type Image struct {
+	MediaType string
+	Data      []byte
 }
 
 // Request is a stateless completion request: the full history every time.
