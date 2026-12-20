@@ -35,8 +35,11 @@ definitions:
   handlers.chatMessageDoc:
     properties:
       content:
-        example: Reply with the single word OK
-        type: string
+        description: Either a plain string, or an array of content parts (text, and
+          image_url in user messages).
+        items:
+          $ref: '#/definitions/handlers.contentPartDoc'
+        type: array
       role:
         enum:
         - system
@@ -76,9 +79,41 @@ definitions:
       total_tokens:
         type: integer
     type: object
+  handlers.contentPartDoc:
+    properties:
+      image_url:
+        allOf:
+        - $ref: '#/definitions/handlers.imageURLDoc'
+        description: The image of a type image_url part.
+      text:
+        description: The text of a type text part.
+        example: Reply with the single word OK
+        type: string
+      type:
+        description: text uses the text field; image_url uses the image_url field
+          (user messages only). Change it to image_url to send the example image.
+        enum:
+        - text
+        - image_url
+        example: text
+        type: string
+    type: object
   handlers.errorResponse:
     properties:
       error:
+        type: string
+    type: object
+  handlers.imageURLDoc:
+    properties:
+      detail:
+        description: Accepted and ignored.
+        example: auto
+        type: string
+      url:
+        description: 'A base64 data URL (data:image/png;base64,...): PNG, JPEG, GIF
+          or WebP, detected from the bytes; at most 20 images per request within the
+          8 MiB body limit. Remote http(s) URLs are rejected.'
+        example: data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mP4z8CAFTEMLQkAKP8/wc53yE8AAAAASUVORK5CYII=
         type: string
     type: object
   handlers.modelList:
@@ -313,6 +348,14 @@ paths:
         Used fields: model (empty uses the server default), messages (string or content parts: text, and image_url with a base64 data URL in user messages, PNG/JPEG/GIF/WebP, at most 20 images; roles system, developer, user, assistant), stream (SSE when true), stream_options.include_usage (final usage chunk).
         Ignored without error: temperature, top_p, max_tokens, max_completion_tokens, stop, presence_penalty, frequency_penalty, seed, user, response_format, logit_bias, metadata.
         Rejected with 400: tools/functions/tool_calls/function_call and tool or function roles (unsupported_parameter), n > 1 (unsupported_parameter), content parts other than text and image_url (unsupported_content_type), remote image URLs (unsupported_image_url), invalid or unsupported images (invalid_image, unsupported_image_type), more than 20 images (too_many_images).
+
+        Example with an image (an 8x8 red PNG; replace the data URL with your own base64 image):
+        ```json
+        {"model": "haiku", "messages": [{"role": "user", "content": [
+        {"type": "text", "text": "What colour is this image? Answer with one word."},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mP4z8CAFTEMLQkAKP8/wc53yE8AAAAASUVORK5CYII="}}
+        ]}]}
+        ```
       parameters:
       - description: Chat completion request
         in: body
