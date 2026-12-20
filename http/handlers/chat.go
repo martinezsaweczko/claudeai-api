@@ -128,9 +128,28 @@ var supportedImageTypes = map[string]bool{
 
 // Documentation-only types (swagger).
 
+// chatMessageDoc documents content as an array of parts: Swagger 2.0 cannot
+// express "string or array", so the string form is stated in the description.
 type chatMessageDoc struct {
-	Role    string `json:"role" example:"user" enums:"system,developer,user,assistant"`
-	Content any    `json:"content" swaggertype:"string" example:"Reply with the single word OK"`
+	Role string `json:"role" example:"user" enums:"system,developer,user,assistant"`
+	// Either a plain string, or an array of content parts (text, and image_url in user messages).
+	Content []contentPartDoc `json:"content"`
+}
+
+type contentPartDoc struct {
+	// text uses the text field; image_url uses the image_url field (user messages only). Change it to image_url to send the example image.
+	Type string `json:"type" example:"text" enums:"text,image_url"`
+	// The text of a type text part.
+	Text string `json:"text,omitempty" example:"Reply with the single word OK"`
+	// The image of a type image_url part.
+	ImageURL *imageURLDoc `json:"image_url,omitempty"`
+}
+
+type imageURLDoc struct {
+	// A base64 data URL (data:image/png;base64,...): PNG, JPEG, GIF or WebP, detected from the bytes; at most 20 images per request within the 8 MiB body limit. Remote http(s) URLs are rejected.
+	URL string `json:"url" example:"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mP4z8CAFTEMLQkAKP8/wc53yE8AAAAASUVORK5CYII="`
+	// Accepted and ignored.
+	Detail string `json:"detail,omitempty" example:"auto"`
 }
 
 type chatRequestDoc struct {
@@ -200,6 +219,14 @@ const toolsUnsupported = "Tool and function calling is not supported by this ser
 //	@Description  Used fields: model (empty uses the server default), messages (string or content parts: text, and image_url with a base64 data URL in user messages, PNG/JPEG/GIF/WebP, at most 20 images; roles system, developer, user, assistant), stream (SSE when true), stream_options.include_usage (final usage chunk).
 //	@Description  Ignored without error: temperature, top_p, max_tokens, max_completion_tokens, stop, presence_penalty, frequency_penalty, seed, user, response_format, logit_bias, metadata.
 //	@Description  Rejected with 400: tools/functions/tool_calls/function_call and tool or function roles (unsupported_parameter), n > 1 (unsupported_parameter), content parts other than text and image_url (unsupported_content_type), remote image URLs (unsupported_image_url), invalid or unsupported images (invalid_image, unsupported_image_type), more than 20 images (too_many_images).
+//	@Description
+//	@Description  Example with an image (an 8x8 red PNG; replace the data URL with your own base64 image):
+//	@Description  ```json
+//	@Description  {"model": "haiku", "messages": [{"role": "user", "content": [
+//	@Description    {"type": "text", "text": "What colour is this image? Answer with one word."},
+//	@Description    {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mP4z8CAFTEMLQkAKP8/wc53yE8AAAAASUVORK5CYII="}}
+//	@Description  ]}]}
+//	@Description  ```
 //	@Tags         OpenAI
 //	@Accept       json
 //	@Produce      json,text/event-stream

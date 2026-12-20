@@ -157,7 +157,7 @@
         },
         "/v1/chat/completions": {
             "post": {
-                "description": "OpenAI-compatible chat completion backed by the Claude Code CLI. With stream true the response is a text/event-stream of chat.completion.chunk events ending with data: [DONE].\nUsed fields: model (empty uses the server default), messages (string or content parts: text, and image_url with a base64 data URL in user messages, PNG/JPEG/GIF/WebP, at most 20 images; roles system, developer, user, assistant), stream (SSE when true), stream_options.include_usage (final usage chunk).\nIgnored without error: temperature, top_p, max_tokens, max_completion_tokens, stop, presence_penalty, frequency_penalty, seed, user, response_format, logit_bias, metadata.\nRejected with 400: tools/functions/tool_calls/function_call and tool or function roles (unsupported_parameter), n \u003e 1 (unsupported_parameter), content parts other than text and image_url (unsupported_content_type), remote image URLs (unsupported_image_url), invalid or unsupported images (invalid_image, unsupported_image_type), more than 20 images (too_many_images).",
+                "description": "OpenAI-compatible chat completion backed by the Claude Code CLI. With stream true the response is a text/event-stream of chat.completion.chunk events ending with data: [DONE].\nUsed fields: model (empty uses the server default), messages (string or content parts: text, and image_url with a base64 data URL in user messages, PNG/JPEG/GIF/WebP, at most 20 images; roles system, developer, user, assistant), stream (SSE when true), stream_options.include_usage (final usage chunk).\nIgnored without error: temperature, top_p, max_tokens, max_completion_tokens, stop, presence_penalty, frequency_penalty, seed, user, response_format, logit_bias, metadata.\nRejected with 400: tools/functions/tool_calls/function_call and tool or function roles (unsupported_parameter), n \u003e 1 (unsupported_parameter), content parts other than text and image_url (unsupported_content_type), remote image URLs (unsupported_image_url), invalid or unsupported images (invalid_image, unsupported_image_type), more than 20 images (too_many_images).\n\nExample with an image (an 8x8 red PNG; replace the data URL with your own base64 image):\n```json\n{\"model\": \"haiku\", \"messages\": [{\"role\": \"user\", \"content\": [\n{\"type\": \"text\", \"text\": \"What colour is this image? Answer with one word.\"},\n{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mP4z8CAFTEMLQkAKP8/wc53yE8AAAAASUVORK5CYII=\"}}\n]}]}\n```",
                 "consumes": [
                     "application/json"
                 ],
@@ -374,8 +374,11 @@
             "type": "object",
             "properties": {
                 "content": {
-                    "type": "string",
-                    "example": "Reply with the single word OK"
+                    "description": "Either a plain string, or an array of content parts (text, and image_url in user messages).",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/handlers.contentPartDoc"
+                    }
                 },
                 "role": {
                     "type": "string",
@@ -434,11 +437,53 @@
                 }
             }
         },
+        "handlers.contentPartDoc": {
+            "type": "object",
+            "properties": {
+                "image_url": {
+                    "description": "The image of a type image_url part.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/handlers.imageURLDoc"
+                        }
+                    ]
+                },
+                "text": {
+                    "description": "The text of a type text part.",
+                    "type": "string",
+                    "example": "Reply with the single word OK"
+                },
+                "type": {
+                    "description": "text uses the text field; image_url uses the image_url field (user messages only). Change it to image_url to send the example image.",
+                    "type": "string",
+                    "enum": [
+                        "text",
+                        "image_url"
+                    ],
+                    "example": "text"
+                }
+            }
+        },
         "handlers.errorResponse": {
             "type": "object",
             "properties": {
                 "error": {
                     "type": "string"
+                }
+            }
+        },
+        "handlers.imageURLDoc": {
+            "type": "object",
+            "properties": {
+                "detail": {
+                    "description": "Accepted and ignored.",
+                    "type": "string",
+                    "example": "auto"
+                },
+                "url": {
+                    "description": "A base64 data URL (data:image/png;base64,...): PNG, JPEG, GIF or WebP, detected from the bytes; at most 20 images per request within the 8 MiB body limit. Remote http(s) URLs are rejected.",
+                    "type": "string",
+                    "example": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mP4z8CAFTEMLQkAKP8/wc53yE8AAAAASUVORK5CYII="
                 }
             }
         },
